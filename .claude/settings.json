@@ -5,13 +5,9 @@
   "permissions": {
     "deny": [
       "Edit(./AGENT_MEMORY.md)",
-      "Write(./AGENT_MEMORY.md)",
       "Edit(./.claude/**)",
-      "Write(./.claude/**)",
       "Edit(./hooks/**)",
-      "Write(./hooks/**)",
-      "Edit(./.mem/config.json)",
-      "Write(./.mem/config.json)"
+      "Edit(./.mem/config.json)"
     ]
   },
   "hooks": {
