@@ -1,5 +1,20 @@
 # 检索回归集（memctl eval retrieval --cases cases.jsonl）
 # 格式：{"q": "问题", "expect": "期望命中的路径或锚点"}
 # 达标线：前 3 命中率 >= 90%（.mem/config.json 的 eval.min_rate）
-# 本文件暂无真实问题。请把你团队最常问的 16 个问题补进来，示例：
-# {"q": "提交信息用什么格式", "expect": "memory/pref.commit-style.md"}
+# 以下 16 条的 expect 指向尚未建立的记忆/知识文件；文件建好后命中率才有意义。
+{"q": "提交信息用什么格式", "expect": "memory/pref.commit-style.md"}
+{"q": "记忆条目的有效期是多久", "expect": "memory/policy.ttl-days.md"}
+{"q": "进行中的任务状态能写进记忆吗", "expect": "memory/policy.no-status-in-memory.md"}
+{"q": "写入记忆的命令怎么写", "expect": "knowledge/write-flow.md"}
+{"q": "幂等键从哪里生成", "expect": "knowledge/write-flow.md"}
+{"q": "写入冲突返回什么退出码", "expect": "knowledge/write-flow.md"}
+{"q": "同一条事实应该放在哪个家", "expect": "knowledge/five-homes.md"}
+{"q": "实时数据要不要记进记忆", "expect": "memory/ptr.realtime-data.md"}
+{"q": "发现全局规则写错了怎么办", "expect": "knowledge/flag-not-fix.md"}
+{"q": "举旗的证据要写多长", "expect": "knowledge/flag-not-fix.md"}
+{"q": "每日巡检几点跑", "expect": "knowledge/curator-daily.md"}
+{"q": "curator 能不能改业务代码", "expect": "knowledge/roles.md"}
+{"q": "归档的内容还能检索到吗", "expect": "knowledge/archive.md"}
+{"q": "知识章节怎么做对证", "expect": "knowledge/section-verify.md"}
+{"q": "发版门禁失败怎么修", "expect": "knowledge/release-gate.md"}
+{"q": "部署需要哪些前提", "expect": "memory/ptr.deploy-doc.md"}
