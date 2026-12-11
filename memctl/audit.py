@@ -6,6 +6,8 @@
 - 巡检状态是巡检时刻的快照（处理前）。
 """
 import json
+from collections import Counter
+from pathlib import Path
 
 from . import core, rules, write, knowledge, fixtures
 
@@ -39,28 +41,36 @@ def _status(checked, total, failed):
 
 
 def selfcheck(cfg):
-    """规则自检：夹具逐条核对命中情况 + 每条规则正负样本数 + 规则原生自检。"""
-    problems, checked = [], 0
-    counts = {r: [0, 0] for r in fixtures.RULES}  # [正, 负]
-    for rule, hit, role, rel, text in fixtures.CASES:
-        checked += 1
-        try:
-            got = any(v.get("rule") == rule for v in rules.check(rel, text, cfg, role))
-        except Exception as e:
-            problems.append(f"{rule} 运行异常：{e}")
-            continue
-        if got != hit:
-            problems.append(f"{rule} {'应命中未命中' if hit else '误报'}：{rel}")
-        counts[rule][0 if hit else 1] += 1
+    """规则自检的唯一入口。分母 = rules.selftest 返回的夹具数，只执行一次矩阵。"""
+    from . import fixtures, rules
+    total, failures = rules.selftest(cfg)          # 唯一执行点
+    failures = [str(f) for f in failures]
+    if total != len(fixtures.CASES):
+        failures.append(f"夹具计数不一致：selftest={total}，CASES={len(fixtures.CASES)}")
+    pos, neg = Counter(), Counter()
+    for rule, expect, *_ in fixtures.CASES:        # 只用于计数，不加入分母
+        (pos if expect else neg)[rule] += 1
     for rule in fixtures.RULES:
-        pos, neg = counts[rule]
-        if pos < 3 or neg < 3:
-            problems.append(f"{rule} 样本不足：正 {pos} / 负 {neg}，需各 ≥3")
-    n_native, native_fail = rules.selftest(cfg)
-    checked += n_native
-    problems += [f"规则原生自检失败：{x}" for x in native_fail]
-    total = len(fixtures.CASES) + n_native
-    return {"checked": checked, "total": total, "failed": len(problems), "problems": problems}
+        if pos[rule] < 3 or neg[rule] < 3:
+            failures.append(f"{rule}：正样本 {pos[rule]}、负样本 {neg[rule]}，不足 3+3")
+    return total, failures                          # 分母 48，失败数 = len(failures)
+
+
+def _check_section_markers(root, cfg):
+    """返回 (checked, total, failures)。total = 全部知识章节数（分母），每节都必须被检查。"""
+    from . import knowledge
+    checked = total = 0
+    failures = []
+    for path in knowledge.doc_files(root):
+        full = Path(root) / path
+        _, secs = knowledge.sections(full.read_text(encoding="utf-8"))
+        for s in secs:
+            total += 1
+            checked += 1
+            missing = [k for k in ("id", "verified_at") if not s.get(k)]
+            if missing:
+                failures.append(f"{Path(path).as_posix()} §{s['title']}：缺 {'/'.join(missing)}")
+    return checked, total, failures
 
 
 def run_full(root, cfg, *, apply=False):
@@ -120,18 +130,11 @@ def run_full(root, cfg, *, apply=False):
     other_hit = by_rule("其他规则违规（R3/R4/R6/R7/R8）", {"R3", "R4", "R6", "R7", "R8"})
 
     # 章节：总数 = 全部章节；失败 = 无标识章节 + 待复核章节
-    total_sec, unannot = 0, []
-    for p in knowledge.doc_files(root):
-        rel = p.relative_to(root).as_posix()
-        _lines, secs = knowledge.sections(p.read_text(encoding="utf-8"))
-        total_sec += len(secs)
-        for sec in secs:
-            if not sec["attrs"].get("id"):
-                unannot.append(f"{rel}: {sec['title']}")
-    add("章节无对证标识", total_sec, total_sec, unannot)
+    checked, total, failures = _check_section_markers(root, cfg)
+    add("章节无对证标识", checked, total, failures)
     stale = knowledge.current_stale(root, cfg, con)
     stale_items = [f"{s['section']} {s['path']} ({s['reason']})" for s in stale]
-    add("章节待复核", total_sec, total_sec, stale_items)
+    add("章节待复核", total, total, stale_items)
 
     # 归档越界
     arch_all = _md(root, ("archive",))
@@ -154,8 +157,8 @@ def run_full(root, cfg, *, apply=False):
     dup_items = [r[0] for r in dup]
     add("重复与矛盾条目", total_rows, mem_total, dup_items)
 
-    st = selfcheck(cfg)
-    add("规则与配置自检", st["checked"], st["total"], st["problems"])
+    st_total, st_failures = selfcheck(cfg)
+    add("规则与配置自检", st_total, st_total, st_failures)
 
     # 规划自动动作（确定性）
     auto_plan = [("remove", r, "R5 占位纸条") for r in placeholder_hit if r.startswith("memory/")]
@@ -194,10 +197,10 @@ def run_full(root, cfg, *, apply=False):
     manual += [f"占位纸条 · {r} → 删除（knowledge/skills 不做自动删除）"
                for r in placeholder_hit if not r.startswith("memory/")]
     manual += [f"重复或矛盾 · {r} → 合并为一条，改写而非并存" for r in dup_items]
-    manual += [f"无标识章节 · {x} → memctl knowledge annotate <dir> --code-root <dir>" for x in unannot]
+    manual += [f"无标识章节 · {x} → memctl knowledge annotate <dir> --code-root <dir>" for x in failures]
     manual += [f"归档不一致 · {x}" for x in arch_items if "archive/" in x and x not in
                [f"{r}: 已标 archived_at 但仍在 memory/" for r in arch_mem]]
-    manual += [f"规则自检 · {x}" for x in st["problems"]]
+    manual += [f"规则自检 · {x}" for x in st_failures]
 
     ok = all(r["status"] == "PASS" for r in rows)
     text = _render(today, run_id, rows, auto_plan, auto_done, manual)

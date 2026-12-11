@@ -95,8 +95,13 @@ def _format(vio):
     return "\n".join(out)
 
 
-def _deny(msg):
-    return 2, f"[memctl] 已拦截。\n{msg}"
+FILE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+CONTROL_PREFIXES = (".mem/", "hooks/", ".claude/")
+CONTROL_EXACT = ("AGENT_MEMORY.md",)
+
+
+def _deny(rel, reason, fix):
+    return f"[memctl pretool] 拒绝文件工具写入 {rel}：{reason}\n正确做法：{fix}"
 
 
 def _future_text(tool, ti, path):
@@ -113,8 +118,7 @@ def _future_text(tool, ti, path):
     return cur
 
 
-def pretool(payload, root, cfg):
-    role = os.environ.get("MEMCTL_ROLE", "agent")
+def _pretool_bash(payload, root, cfg):
     tool = payload.get("tool_name", "")
     ti = payload.get("tool_input") or {}
 
@@ -125,36 +129,46 @@ def pretool(payload, root, cfg):
                        "记忆只能经 memctl 写入：memctl write --scope <global|project:<id>> "
                        "--kind <kind> --file <草稿.md> --idem-key <键>")
         return 0, ""
+    return 0, ""
 
-    if tool not in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
-        return 0, ""
+
+def _file_tool_block(payload, root, cfg):
+    ti = payload.get("tool_input") or {}
     raw = ti.get("file_path") or ti.get("notebook_path") or ""
+    if not raw:
+        return None
     rel = _rel(root, raw)
-    if rel is None:
-        return 0, ""  # 项目外文件不管
-
-    if rel == "AGENT_MEMORY.md" and role != "human":
-        return _deny("AGENT_MEMORY.md 是全局规则，只能由人修改。请在对话中告诉用户，由用户修改。")
-
+    if rel is None:                       # 项目外：放行
+        return None
+    rel = rel.replace("\\", "/")
+    role = os.environ.get("MEMCTL_ROLE", "agent")
+    tool = payload.get("tool_name", "")
+    if role != "human" and (rel.startswith(CONTROL_PREFIXES) or rel in CONTROL_EXACT):
+        return _deny(rel,
+            "控制面与对证状态不能用文件工具修改（deps.json、flags.json、config.json、hooks、.claude、AGENT_MEMORY.md）",
+            "对证用 memctl knowledge annotate / flag add；规则与配置请人工在终端 export MEMCTL_ROLE=human 后修改")
     zone = rel.split("/", 1)[0]
     if zone == "memory":
-        return _deny(f"{rel} 必须经 memctl write 写入（租约 + 版本校验 + 幂等键）。\n"
-                     f"  memctl write --scope <global|project:id> --kind <kind> "
-                     f"--file <草稿.md> --idem-key <键> [--expected-version N] --path {rel}")
-    if zone not in ZONES:
-        return 0, ""  # 业务代码等放行
-    if zone == "archive" and role != "curator":
-        return _deny("archive/ 只能由 curator 写入。归档请通过 memctl archive <path> --reason ...")
-    if tool == "NotebookEdit" or rel.endswith(".ipynb"):
-        return 0, ""
+        return _deny(rel,
+            "memory/ 只能通过 memctl write / remove 修改（需要租约、版本号与幂等键）",
+            "memctl write --scope <范围> --kind <类型> --file <草稿.md> --idem-key <键>")
+    if zone == "archive" and role not in ROLE_ADMIN:
+        return _deny(rel, "archive/ 只允许 curator 或 human 写入", "请求 curator 处理")
+    if zone in ("knowledge", "skills") and tool == "Write":
+        viol = rules.check(rel, ti.get("content") or "", cfg, role=role)
+        if viol:
+            v = viol[0]
+            r = v.get("route") or {}
+            return _deny(rel, f"{v['rule']}：{v['message']}",
+                         f"{r.get('correct_home', '')}；{r.get('retry_hint', '')}")
+    return None
 
-    text = _future_text(tool, ti, root / rel)
-    if text is None:
-        return 0, ""
-    vio = rules.check(rel, text, cfg, role)
-    if vio:
-        return _deny(_format(vio))
-    return 0, ""
+
+def pretool(payload, root, cfg):
+    if payload.get("tool_name", "") in FILE_TOOLS:
+        msg = _file_tool_block(payload, root, cfg)
+        return (2, msg) if msg else (0, "")
+    return _pretool_bash(payload, root, cfg)
 
 
 CONTROL_FILES = (".mem/config.json",)

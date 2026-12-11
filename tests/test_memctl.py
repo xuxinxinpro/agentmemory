@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from memctl import cli, core, fixtures, hook, rules, search, write  # noqa: E402
+from memctl import audit, cli, core, fixtures, hook, knowledge, rules, search, write  # noqa: E402
 
 
 class RuleMatrixTests(unittest.TestCase):
@@ -244,6 +244,64 @@ class GuardRevTests(unittest.TestCase):
         self._commit_memory(fixtures.LONG, "good")
         with mock.patch.dict(os.environ, {"MEMCTL_ROLE": "agent"}):
             self.assertEqual(hook.guard(self.tmp, self.cfg, rev="HEAD"), 0)
+
+
+class RegressionTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(__file__).resolve().parents[1]
+        self.cfg = core.load_config(self.root)
+
+    def _pre(self, tool, path, role, **extra):
+        ti = {"file_path": str(self.root / path), **extra}
+        with mock.patch.dict(os.environ, {"MEMCTL_ROLE": role}):
+            return hook.pretool({"tool_name": tool, "tool_input": ti}, self.root, self.cfg)[0]
+
+    def test_selfcheck_denominator_is_48(self):
+        total, failures = audit.selfcheck(self.cfg)
+        self.assertEqual(total, len(fixtures.CASES))
+        self.assertEqual(total, 48)
+        self.assertEqual(failures, [])
+
+    def test_sections_keys_are_stable(self):
+        text = "# T\n\n<!-- mem:section id=sec_a deps=x.py verified_at=2026-01-10 -->\n## 一\n正文\n\n## 二\n无头\n"
+        _, secs = knowledge.sections(text)
+        self.assertEqual(len(secs), 2)
+        for s in secs:
+            for k in ("id", "title", "heading", "attrs", "deps", "verified_at", "start", "end", "hdr"):
+                self.assertIn(k, s)
+        self.assertEqual(secs[0]["id"], "sec_a")
+        self.assertEqual(secs[0]["deps"], ["x.py"])
+        self.assertIsNone(secs[1]["id"])
+
+    def test_search_does_not_crash_on_sections(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "knowledge").mkdir()
+            (root / "knowledge" / "k.md").write_text(
+                "<!-- mem:section id=sec_a verified_at=2026-01-10 -->\n## 提交规范\n提交信息用中文。\n",
+                encoding="utf-8")
+            self.assertIsInstance(search.search(root, self.cfg, "提交信息", k=3), list)
+
+    def test_annotate_single_file_returns_ids(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            subprocess.run(["git", "init", "-q"], cwd=td, check=True)
+            (root / "knowledge").mkdir()
+            doc = root / "knowledge" / "k.md"
+            doc.write_text("# 总览\n\n## 提交规范\n提交信息用中文。\n", encoding="utf-8")
+            ids = knowledge.annotate(root, "knowledge/k.md", code_root=".")
+            self.assertEqual(len(ids), 1)
+            self.assertIn("mem:section id=sec_", doc.read_text(encoding="utf-8"))
+
+    def test_file_tools_cannot_touch_control_plane_for_agent(self):
+        self.assertEqual(self._pre("Write", ".mem/deps.json", "agent", content="{}"), 2)
+        self.assertEqual(self._pre("Edit", ".mem/flags.json", "agent"), 2)
+        self.assertEqual(self._pre("MultiEdit", "hooks/git/pre-commit", "agent"), 2)
+        self.assertEqual(self._pre("Write", "AGENT_MEMORY.md", "agent", content="x"), 2)
+        self.assertEqual(self._pre("Write", "memory/x.md", "agent", content="x"), 2)
+
+    def test_human_may_edit_control_plane_via_tool(self):
+        self.assertEqual(self._pre("Write", ".mem/deps.json", "human", content="{}"), 0)
 
 
 if __name__ == "__main__":

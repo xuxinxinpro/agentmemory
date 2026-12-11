@@ -20,8 +20,9 @@ DECISIONS = ("keep", "rewrite", "delete")
 REVIEWERS = ("curator", "human")
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 HEADER_RE = re.compile(r"^<!--\s*mem:section\s+(.*?)\s*-->\s*$")
+HDR_RE = re.compile(r"^<!--\s*mem:section\s+(.*?)\s*-->$")
 HEADING_RE = re.compile(r"^##\s+\S")
-ATTR_RE = re.compile(r"(\w+)=(\S*)")
+ATTR_RE = re.compile(r"([A-Za-z_]+)=(\S+)")
 CODE_REF_RE = re.compile(r"`([^`\s]+\.[A-Za-z0-9]+)`")
 
 
@@ -66,26 +67,35 @@ def doc_files(root):
 
 
 def sections(text):
-    """返回 (lines, secs)。章节范围为 [hdr 或 start, end)，hdr 为章节头注释所在行。
-    限制：代码块内以 '## ' 开头的行会被当作标题，文档里避免。"""
+    """逐节解析，返回 (lines, secs)。每节键固定为：
+    id, title, heading, attrs, deps, verified_at, start, end, hdr。
+    start：'## ' 标题行下标；end：下一个 '# ' 或 '## ' 行下标（不含）；
+    hdr：紧邻标题上方的 mem:section 头注释下标，没有则为 None。"""
     lines = text.split("\n")
-    heads = [i for i, l in enumerate(lines) if HEADING_RE.match(l)]
-    out = []
-    for n, h in enumerate(heads):
-        nxt = heads[n + 1] if n + 1 < len(heads) else len(lines)
-        if n + 1 < len(heads) and nxt - 1 > h and HEADER_RE.match(lines[nxt - 1]):
-            nxt -= 1
-        hdr = h - 1 if h > 0 and HEADER_RE.match(lines[h - 1]) else None
-        attrs = {}
-        if hdr is not None:
-            attrs = dict(ATTR_RE.findall(HEADER_RE.match(lines[hdr]).group(1)))
-        out.append({
+    bounds = [i for i, ln in enumerate(lines) if ln.startswith(("# ", "## "))]
+    secs = []
+    for n, start in enumerate(bounds):
+        if not lines[start].startswith("## "):
+            continue
+        end = bounds[n + 1] if n + 1 < len(bounds) else len(lines)
+        hdr, attrs = None, {}
+        if start > 0:
+            m = HDR_RE.match(lines[start - 1].strip())
+            if m:
+                hdr = start - 1
+                attrs = dict(ATTR_RE.findall(m.group(1)))
+        secs.append({
             "id": attrs.get("id") or None,
+            "title": lines[start][3:].strip(),
+            "heading": lines[start],
+            "attrs": attrs,
             "deps": [d for d in attrs.get("deps", "").split(",") if d],
-            "verified_at": attrs.get("verified_at", ""),
-            "hdr": hdr, "start": h, "end": nxt,
+            "verified_at": attrs.get("verified_at") or None,
+            "start": start,
+            "end": end,
+            "hdr": hdr,
         })
-    return lines, out
+    return lines, secs
 
 
 def _header(sid, deps, verified_at):

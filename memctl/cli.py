@@ -69,9 +69,9 @@ def build_parser():
 
     kn = sub.add_parser("knowledge", help="防线二：章节依赖与对证")
     ks = kn.add_subparsers(dest="kcmd", required=True)
-    an = ks.add_parser("annotate", help="补章节标识与依赖")
-    an.add_argument("target")
-    an.add_argument("--code-root", required=True)
+    ka = ks.add_parser("annotate", help="为知识文件的章节补对证标识（每次一个或多个文件）")
+    ka.add_argument("files", nargs="+")
+    ka.add_argument("--code-root", default=".")
     st = ks.add_parser("stamp", help="记录依赖基线（不清除待复核）")
     st.add_argument("--all", action="store_true")
     sa = ks.add_parser("stale", help="待复核章节")
@@ -115,6 +115,23 @@ def build_parser():
     p_hook.add_argument("mode", choices=["pretool", "guard", "post-commit"])
     p_hook.add_argument("--rev", default=None, help="guard：检查该提交（如 HEAD），而非暂存区")
     return p
+
+
+def _knowledge_annotate(a, root, cfg):
+    root = Path(root)
+    out = []
+    for f in a.files:
+        p = Path(f) if Path(f).is_absolute() else root / f
+        try:
+            rel = p.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            raise core.MemError("outside_root", f"{f} 不在仓库内")
+        if rel.split("/", 1)[0] not in knowledge.DOC_ZONES:
+            raise core.MemError("not_doc_zone", f"{rel} 不在 knowledge/ 或 skills/，不能标注对证")
+        ids = knowledge.annotate(root, rel, code_root=a.code_root)
+        out.append({"file": rel, "sections": ids})
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
 
 
 def _dispatch(a, root, cfg):
@@ -163,11 +180,7 @@ def _dispatch(a, root, cfg):
 
     if a.cmd == "knowledge":
         if a.kcmd == "annotate":
-            rep = knowledge.annotate(root, a.target, a.code_root)
-            _out({"sections": len(rep),
-                  "without_deps": [r["id"] for r in rep if not r["deps"]],
-                  "report": rep})
-            return 0
+            return _knowledge_annotate(a, root, cfg)
         con = core.connect(root, cfg)
         try:
             if a.kcmd == "stamp":
@@ -202,7 +215,8 @@ def _dispatch(a, root, cfg):
 
     if a.cmd == "audit":
         if a.acmd == "self-test":
-            st = audit.selfcheck(cfg)
+            total, failures = audit.selfcheck(cfg)
+            st = {"checked": total, "total": total, "failed": len(failures), "problems": failures}
             _out(st)
             return 0 if st["total"] > 0 and st["failed"] == 0 else 1
         if a.apply and role not in ("curator", "human"):
