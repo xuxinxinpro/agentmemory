@@ -1,0 +1,28 @@
+#!/bin/sh
+# memctl · git post-commit
+# 1) 检查 HEAD 是否违规（兜住 --no-verify）；违规则撤销提交、改动回暂存区
+# 2) 重建索引，并对本次变更的对证章节打待复核标记
+set -u
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+PY="$ROOT/.venv/bin/python"
+[ -x "$PY" ] || PY="$(command -v python3 || true)"
+[ -n "$PY" ] || { echo "[memctl] 找不到 python3，跳过 post-commit" >&2; exit 0; }
+
+export MEMCTL_ROLE="${MEMCTL_ROLE:-agent}"
+
+if git rev-parse --verify -q HEAD~1 >/dev/null 2>&1; then
+  if ! "$PY" -m memctl hook guard --rev HEAD 1>&2; then
+    git reset --soft HEAD~1
+    echo "[memctl] HEAD 含违规改动（多半是 --no-verify 绕过），已撤销该提交。" >&2
+    echo "[memctl] 改动已回到暂存区，请按上方提示修正后重新提交。" >&2
+    exit 0
+  fi
+fi
+
+if ! "$PY" -m memctl hook post-commit 1>&2; then
+  echo "[memctl] post-commit 记录失败，请运行 memctl reindex" >&2
+fi
+exit 0

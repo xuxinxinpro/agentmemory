@@ -1,0 +1,250 @@
+"""memctl 回归测试（仅标准库）。
+运行：python -m unittest discover -s tests -v
+发版门禁（release-gate.yml）同样运行本套测试。
+"""
+import contextlib
+import io
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from memctl import cli, core, fixtures, hook, rules, search, write  # noqa: E402
+
+
+class RuleMatrixTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cfg = core.load_config(ROOT)
+
+    def test_fixture_matrix(self):
+        """正样本必须命中、负样本必须不命中。"""
+        for rule, should, role, rel, text in fixtures.CASES:
+            hits = {v["rule"] for v in rules.check(rel, text, self.cfg, role)}
+            with self.subTest(rule=rule, rel=rel, should=should):
+                self.assertEqual(
+                    rule in hits, should,
+                    f"{rule} 在 {rel} 上的结果与预期不符，实际命中：{sorted(hits)}",
+                )
+
+    def test_each_rule_has_3_positive_and_3_negative(self):
+        counts = {r: [0, 0] for r in fixtures.RULES}
+        for rule, should, *_ in fixtures.CASES:
+            counts[rule][0 if should else 1] += 1
+        for rule, (pos, neg) in counts.items():
+            with self.subTest(rule=rule):
+                self.assertGreaterEqual(pos, 3, f"{rule} 正样本不足 3")
+                self.assertGreaterEqual(neg, 3, f"{rule} 负样本不足 3")
+
+    def test_every_rule_has_a_route(self):
+        for rule in fixtures.RULES:
+            route = rules.ROUTES[rule]
+            with self.subTest(rule=rule):
+                self.assertIsInstance(route, dict)
+                for key in ("correct_home", "action", "retry_hint"):
+                    self.assertTrue(route.get(key), f"{rule} 缺少 {key}")
+
+    def test_legacy_selftest_clean(self):
+        _, failures = rules.selftest(self.cfg)
+        self.assertEqual(failures, [])
+
+
+class ConfigLockTests(unittest.TestCase):
+    """锁定已确定的决定，防止无意改动。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cfg = core.load_config(ROOT)
+
+    def test_policy_ttl_is_90(self):  # 决定 1
+        self.assertEqual(self.cfg["guard"]["ttl_days"]["policy"], 90)
+
+    def test_lease_default_is_60(self):
+        self.assertEqual(write._lease_seconds({}), 60)
+        self.assertEqual(write._lease_seconds(self.cfg), 60)
+
+    def test_max_bytes_is_4000(self):
+        self.assertEqual(self.cfg["guard"]["max_bytes"], 4000)
+
+
+class CoreTests(unittest.TestCase):
+    def test_parse_dump_roundtrip(self):
+        text = core.dump_doc({"id": "X1", "verified_at": "2026-01-10"}, "正文\n")
+        fm, body = core.parse_doc(text)
+        self.assertEqual(fm["id"], "X1")
+        self.assertIn("正文", body)
+
+    def test_no_frontmatter_returns_empty_dict(self):
+        self.assertEqual(core.parse_doc("只有正文"), ({}, "只有正文"))
+
+    def test_age_days_rejects_bad_date(self):
+        with self.assertRaises(core.MemError):
+            core.age_days("2026/01/10")
+        with self.assertRaises(core.MemError):
+            core.age_days("")
+
+    def test_ulid_length(self):
+        self.assertEqual(len(core.ulid()), 26)
+
+
+class SearchTests(unittest.TestCase):
+    def test_chinese_bigrams(self):
+        toks = search.tokens("提交信息格式")
+        self.assertIn("提交", toks)
+        self.assertIn("信息", toks)
+
+    def test_ascii_token(self):
+        toks = [t.lower() for t in search.tokens("commit 规范")]
+        self.assertIn("commit", toks)
+
+
+class HookTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cfg = core.load_config(ROOT)
+
+    def _pre(self, tool, tool_input):
+        return hook.pretool({"tool_name": tool, "tool_input": tool_input}, ROOT, self.cfg)
+
+    def test_sed_into_memory_blocked(self):
+        code, _ = self._pre("Bash", {"command": "sed -i 's/a/b/' memory/x.md"})
+        self.assertNotEqual(code, 0)
+
+    def test_no_verify_blocked(self):
+        code, _ = self._pre("Bash", {"command": "git commit --no-verify -m x"})
+        self.assertNotEqual(code, 0)
+
+    def test_core_hookspath_blocked(self):
+        code, _ = self._pre("Bash", {"command": "git config core.hooksPath /dev/null"})
+        self.assertNotEqual(code, 0)
+
+    def test_direct_write_to_memory_blocked(self):
+        code, _ = self._pre("Write", {"file_path": str(ROOT / "memory/x.md"), "content": "x"})
+        self.assertNotEqual(code, 0)
+
+    def test_ordinary_command_allowed(self):
+        code, _ = self._pre("Bash", {"command": "ls -la"})
+        self.assertEqual(code, 0)
+
+    def test_commit_dash_n_blocked(self):
+        code, _ = self._pre("Bash", {"command": "git commit -n -m x"})
+        self.assertNotEqual(code, 0)
+
+    def test_hookspath_via_dash_c_blocked(self):
+        code, _ = self._pre("Bash", {"command": "git -c core.hooksPath=/dev/null commit -m x"})
+        self.assertNotEqual(code, 0)
+
+    def test_memctl_cli_with_quoted_zone_word_allowed(self):
+        code, _ = self._pre("Bash", {"command": ".venv/bin/python -m memctl search 'sed -i 说明'"})
+        self.assertEqual(code, 0)
+
+
+class WriteTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="memctl-test-"))
+        for d in ("memory", "knowledge", "skills", "archive", ".mem"):
+            (self.tmp / d).mkdir()
+        shutil.copy(ROOT / ".mem" / "config.json", self.tmp / ".mem" / "config.json")
+        subprocess.run(["git", "init", "-q"], cwd=self.tmp, check=True)
+        self.cfg = core.load_config(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write(self, rel, text, expected_version=None):
+        return write.write_entry(
+            self.tmp, self.cfg, rel, text,
+            actor="test", role="agent",
+            expected_version=expected_version,
+            idem_key=secrets.token_hex(16),
+        )
+
+    @staticmethod
+    def _hit(result):
+        return {v["rule"] for v in result.get("violations", [])}
+
+    def test_clean_write_accepted(self):
+        text = fixtures.doc(body=fixtures.LONG, verified_at=core.today())
+        r = self._write("memory/ok.md", text)
+        self.assertEqual(r["decision"], "accept", r)
+
+    def test_expired_entry_rejected_R6(self):
+        text = fixtures.doc(body=fixtures.LONG, verified_at="2020-01-01", ttl_days=30)
+        r = self._write("memory/old.md", text)
+        self.assertEqual(r["decision"], "reject", r)
+        self.assertIn("R6", self._hit(r))
+
+    def test_status_word_rejected_R2(self):
+        text = fixtures.doc(body="本周等验收，" + fixtures.LONG, verified_at=core.today())
+        r = self._write("memory/st.md", text)
+        self.assertEqual(r["decision"], "reject", r)
+        self.assertIn("R2", self._hit(r))
+
+    def test_stale_version_gets_conflict(self):
+        text = fixtures.doc(body=fixtures.LONG, verified_at=core.today())
+        self._write("memory/cas.md", text)
+        r = self._write("memory/cas.md", text, expected_version=99)
+        self.assertEqual(r["decision"], "conflict", r)
+
+
+class CliTests(unittest.TestCase):
+    def test_idem_key_is_128_bit_hex(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = cli.main(["idem-key"])
+        self.assertEqual(code, 0)
+        out = buf.getvalue().strip()
+        self.assertEqual(len(out), 32)
+        int(out, 16)  # 非十六进制会抛异常
+
+
+class GuardRevTests(unittest.TestCase):
+    """H-2：guard --rev 必须能检查已提交的 HEAD，post-commit 兜底依赖它。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="memctl-guard-"))
+        (self.tmp / "memory").mkdir()
+        (self.tmp / ".mem").mkdir()
+        shutil.copy(ROOT / ".mem" / "config.json", self.tmp / ".mem" / "config.json")
+        self.git("init", "-q")
+        self.git("config", "user.email", "t@example.com")
+        self.git("config", "user.name", "t")
+        (self.tmp / "README.txt").write_text("seed\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "seed")
+        self.cfg = core.load_config(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.tmp, check=True, capture_output=True)
+
+    def _commit_memory(self, body, msg):
+        (self.tmp / "memory" / "t.md").write_text(
+            fixtures.doc(body=body, verified_at=core.today()), encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", "-m", msg)
+
+    def test_violating_head_detected(self):
+        self._commit_memory("本周等验收，" + fixtures.LONG, "bad")
+        with mock.patch.dict(os.environ, {"MEMCTL_ROLE": "agent"}):
+            self.assertEqual(hook.guard(self.tmp, self.cfg, rev="HEAD"), 1)
+
+    def test_clean_head_passes(self):
+        self._commit_memory(fixtures.LONG, "good")
+        with mock.patch.dict(os.environ, {"MEMCTL_ROLE": "agent"}):
+            self.assertEqual(hook.guard(self.tmp, self.cfg, rev="HEAD"), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

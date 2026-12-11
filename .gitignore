@@ -1,0 +1,18 @@
+# Python 与虚拟环境
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+
+# memctl 本地状态（可重建或仅本机使用，不提交）
+.mem/mem.db
+.mem/mem.db-journal
+.mem/mem.db-wal
+.mem/mem.db-shm
+.mem/curator.log
+
+# 个人设置与密钥
+.claude/settings.local.json
+.env

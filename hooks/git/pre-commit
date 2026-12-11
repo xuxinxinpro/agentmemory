@@ -1,0 +1,19 @@
+#!/bin/sh
+# memctl · git pre-commit：防线一的最终防线，检查暂存区
+# 注意：git commit --no-verify 会跳过本钩子，由 post-commit 兜底（见 2.15）
+set -eu
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+PY="$ROOT/.venv/bin/python"
+if [ ! -x "$PY" ]; then
+  PY="$(command -v python3 || true)"
+fi
+if [ -z "$PY" ]; then
+  echo "[memctl guard] 找不到 python3，提交被拒绝" >&2
+  exit 1
+fi
+
+export MEMCTL_ROLE="${MEMCTL_ROLE:-agent}"
+exec "$PY" -m memctl hook guard

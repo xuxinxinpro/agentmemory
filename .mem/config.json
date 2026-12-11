@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "db": ".mem/mem.db",
+  "roots": {
+    "memory": "memory",
+    "knowledge": "knowledge",
+    "skills": "skills",
+    "archive": "archive"
+  },
+  "guard": {
+    "max_bytes": 4000,
+    "require_verified_at": true,
+    "ttl_days": {
+      "fact": 30,
+      "pointer": 90,
+      "preference": 180,
+      "policy": 90
+    },
+    "status_words": ["待上线", "等验收", "进行中", "已完成待确认", "上线中", "未发布", "待合并"],
+    "placeholder_patterns": ["已迁移至", "内容已移走", "搬至", "见\\s*\\S+\\.md"],
+    "placeholder_min_chars": 80,
+    "update_section_pattern": "^#+\\s*(?:更新|补充|修订|Update)[^\\n]*\\d{4}-\\d{2}-\\d{2}",
+    "update_marker": "以此为准",
+    "live_keywords": ["今日", "当前", "截至", "实时"],
+    "live_units": ["%", "元", "单", "个", "条", "万", "亿", "次", "ms", "秒"]
+  },
+  "concurrency": {
+    "lease_seconds": 60,
+    "cas_required": true,
+    "idempotency": "random128"
+  },
+  "knowledge": {
+    "section_ttl_days": 90,
+    "zones": ["knowledge", "skills"]
+  },
+  "curator": {
+    "schedule": "0 9 * * *",
+    "require_denominator": true,
+    "max_auto_items": 12,
+    "max_manual_items": 10,
+    "self_test": true
+  },
+  "release_gate": {
+    "block_on_stale_sections": true
+  },
+  "eval": {
+    "min_rate": 0.9,
+    "k": 3
+  }
+}

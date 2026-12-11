@@ -1,0 +1,5 @@
+# 检索回归集（memctl eval retrieval --cases cases.jsonl）
+# 格式：{"q": "问题", "expect": "期望命中的路径或锚点"}
+# 达标线：前 3 命中率 >= 90%（.mem/config.json 的 eval.min_rate）
+# 本文件暂无真实问题。请把你团队最常问的 16 个问题补进来，示例：
+# {"q": "提交信息用什么格式", "expect": "memory/pref.commit-style.md"}
