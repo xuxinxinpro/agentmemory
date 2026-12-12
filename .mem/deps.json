@@ -1,4 +1,29 @@
 {
-  "sections": {},
+  "sections": {
+    "sec_01m9mfgw8w039xyvc6dnnk082j": {
+      "deps": {},
+      "file": "knowledge/ai-coding-principles.md"
+    },
+    "sec_01m9mfgw8w5yyq7y0fzfrc3gn7": {
+      "deps": {},
+      "file": "knowledge/ai-coding-principles.md"
+    },
+    "sec_01m9mfgw8w76mnpj3wgdg7wxtd": {
+      "deps": {},
+      "file": "knowledge/ai-coding-principles.md"
+    },
+    "sec_01m9mfgw8wf2dsmckg0y3zbwqp": {
+      "deps": {},
+      "file": "knowledge/ai-coding-principles.md"
+    },
+    "sec_01m9mfgw8xdj7vx6jsw1s81yhb": {
+      "deps": {},
+      "file": "knowledge/ai-collaboration-checklist.md"
+    },
+    "sec_01m9mfgw8xmr6sg4nsngeg8397": {
+      "deps": {},
+      "file": "skills/new-session-sop.md"
+    }
+  },
   "version": 1
 }
