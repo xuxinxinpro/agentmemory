@@ -16,3 +16,7 @@ dist/
 # 个人设置与密钥
 .claude/settings.local.json
 .env
+
+# macOS 目录元数据
+.DS_Store
+**/.DS_Store
