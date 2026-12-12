@@ -53,7 +53,8 @@ tests/                   回归测试
 ## 文档
 
 - 规则：`AGENT_MEMORY.md`
-- 使用说明、部署方法与勘误：见交付文档对应章节。
+- 使用说明：`docs/使用说明.md`（安装、命令、规则、巡检、排错、迁移）
+- 部署方法：`docs/部署方法.md`；已知问题：`docs/勘误.md`
 - 运行测试：`python -m unittest discover -s tests -v`
 
 ## 许可证
