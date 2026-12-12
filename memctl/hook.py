@@ -264,6 +264,6 @@ def post_commit(root, cfg):
     write.reindex(root, cfg)
     con = core.connect(root, cfg)
     try:
-        return knowledge.mark_changed(root, con, base, "HEAD")
+        return knowledge.stale_section_ids(root, cfg, con)
     finally:
         con.close()

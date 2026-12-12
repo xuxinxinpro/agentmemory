@@ -63,11 +63,7 @@ def search(root, cfg, query, *, k=3, scope=None, include_archive=False):
     toks = tokens(query)
     if not toks:
         return []
-    con = core.connect(root, cfg)
-    try:
-        stale = {r[0] for r in con.execute("SELECT section_id FROM stale_section")}
-    finally:
-        con.close()
+    stale = set(knowledge.stale_section_ids(root, cfg))
     mem_ttl = cfg["guard"]["ttl_days"]
     sec_ttl = int(cfg.get("knowledge", {}).get("section_ttl_days", 90))
 
