@@ -12,6 +12,8 @@ dist/
 .mem/mem.db-wal
 .mem/mem.db-shm
 .mem/curator.log
+.mem/events.log
+.mem/webui.log
 
 # 个人设置与密钥
 .claude/settings.local.json

@@ -30,11 +30,16 @@ echo "-- 全量巡检（自动动作 + 日报）"
 "$PY" -m memctl audit full --apply || RC=$?
 
 echo "-- 提交巡检产物"
-git add -A -- reports memory knowledge skills archive .mem
-if git diff --cached --quiet; then
+ZONES="reports memory knowledge skills archive .mem"
+git add -A -- $ZONES
+LIST="$(mktemp)"
+trap 'rm -f "$LIST"' EXIT
+git diff --cached --name-only -z -- $ZONES > "$LIST"
+if [ ! -s "$LIST" ]; then
   echo "无改动，无需提交"
 else
-  if git commit -q -m "chore(curator): 每日巡检 $TODAY"; then
+  # 只提交本次巡检涉及的区域，未暂存/暂存了别的路径都不带走
+  if xargs -0 git commit -q -m "chore(curator): 每日巡检 $TODAY" -- < "$LIST"; then
     echo "已提交巡检结果"
     if [ "${CURATOR_PUSH:-0}" = "1" ]; then
       git push -q || echo "[warn] push 失败"

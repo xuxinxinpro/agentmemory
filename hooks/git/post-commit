@@ -12,15 +12,24 @@ PY="$ROOT/.venv/bin/python"
 [ -n "$PY" ] || { echo "[memctl] 找不到 python3，跳过 post-commit" >&2; exit 0; }
 
 export MEMCTL_ROLE="${MEMCTL_ROLE:-agent}"
+ACTOR="${MEMCTL_ACTOR:--}"
 
 if git rev-parse --verify -q HEAD~1 >/dev/null 2>&1; then
   if ! "$PY" -m memctl hook guard --rev HEAD 1>&2; then
+    BAD="$(git rev-parse --short HEAD)"
+    SUBJECT="$(git log -1 --format=%s HEAD)"
     git reset --soft HEAD~1
+    printf '%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$BAD" \
+      "$MEMCTL_ROLE" "$ACTOR" "ROLLBACK: $SUBJECT" >> .mem/events.log 2>/dev/null || true
     echo "[memctl] HEAD 含违规改动（多半是 --no-verify 绕过），已撤销该提交。" >&2
     echo "[memctl] 改动已回到暂存区，请按上方提示修正后重新提交。" >&2
     exit 0
   fi
 fi
+
+printf '%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" \
+  "$(git rev-parse --short HEAD)" "$MEMCTL_ROLE" "$ACTOR" \
+  "$(git log -1 --format=%s HEAD)" >> .mem/events.log 2>/dev/null || true
 
 if ! "$PY" -m memctl hook post-commit 1>&2; then
   echo "[memctl] post-commit 记录失败，请运行 memctl reindex" >&2

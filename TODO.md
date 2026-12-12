@@ -21,6 +21,9 @@
 - [x] `hook.py`：`_rel` 使用 `pathlib.Path`（`from pathlib import Path`，第 19 行）
 - [x] `cli.py`：顶部 `import os`，已无 `__import__("os")`
 - [x] `hook.guard` 默认角色统一为 agent（`os.environ.get("MEMCTL_ROLE", "agent")`）
+- [x] `cli._role` 默认角色改为 agent；终端人工操作显式 `export MEMCTL_ROLE=human`
+- [x] curator 按六个区域生成路径清单，`git commit -- <路径>` 限定提交
+- [x] post-commit 写 `.mem/events.log`（正常提交与撤销各一行，已加入 `.gitignore`）
 - [x] `write.write_entry` 接入过期拦截（`rules.expiry_violation`）
 - [x] `rules.py` 状态词、单位、占位模式读 `cfg["guard"]`（`_patterns(cfg)`）
 - [x] `rules.selftest` 改用 `fixtures.CASES`，`rules.py` 内无 FIXTURES 数据

@@ -17,7 +17,7 @@ DECISION_CODE = {"accept": 0, "deleted": 0, "archived": 0, "lease": 0,
 
 
 def _role():
-    return os.environ.get("MEMCTL_ROLE", "human")
+    return os.environ.get("MEMCTL_ROLE", "agent")
 
 
 def _actor(a):
