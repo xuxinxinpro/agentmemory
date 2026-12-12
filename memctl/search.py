@@ -54,7 +54,7 @@ def _units(root, cfg, include_archive):
                 for sec in secs:
                     yield {"path": rel, "anchor": sec["attrs"].get("id", ""),
                            "title": sec["title"],
-                           "text": "".join(lines[sec["heading"]:sec["end"]]),
+                           "text": "".join(lines[sec["start"]:sec["end"]]),
                            "fm": {}, "memory": False,
                            "verified": sec["attrs"].get("verified_at", "")}
 
