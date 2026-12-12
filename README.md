@@ -55,3 +55,9 @@ tests/                   回归测试
 - 规则：`AGENT_MEMORY.md`
 - 使用说明、部署方法与勘误：见交付文档对应章节。
 - 运行测试：`python -m unittest discover -s tests -v`
+
+## 许可证
+
+Copyright (C) 2026 xuxinxinpro
+
+本项目按 GNU General Public License v3.0 或更高版本发布，全文见 `LICENSE`。可以商用，但分发衍生作品时须同样以 GPL-3.0 开源。

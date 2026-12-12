@@ -7,6 +7,7 @@ name = "memctl"
 version = "1.0.0"
 requires-python = ">=3.10"
 description = "多 Agent 记忆系统：规则拦截、对证盖章、Curator 巡检"
+license = { text = "GPL-3.0-or-later" }
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
