@@ -196,6 +196,9 @@ def archive_entry(root, cfg, rel, *, reason):
     src = root / rel
     dst = root / cfg["roots"]["archive"] / rel
     text = src.read_text(encoding="utf-8")
+    fm, body = parse_doc(text)
+    fm["archived_at"] = today()
+    text = dump_doc(fm, body)
     atomic_write(dst, text)
     src.unlink()
     connect(root, cfg).execute("DELETE FROM mem_entry WHERE path=?", (rel,))
