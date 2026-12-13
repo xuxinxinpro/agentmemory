@@ -11,7 +11,6 @@
 ## 待办
 
 - [ ] 视频后续改进：巡检回看对话记录，发现「读到了却没用对」（待决定）
-- [ ] `.DS_Store` 仍被 git 跟踪；已加 `.gitignore`，是否取消跟踪待定（暂保持现状）
 
 ## 已完成
 
@@ -22,6 +21,14 @@
 - [x] `cli.py`：顶部 `import os`，已无 `__import__("os")`
 - [x] `hook.guard` 默认角色统一为 agent（`os.environ.get("MEMCTL_ROLE", "agent")`）
 - [x] `cli._role` 默认角色改为 agent；终端人工操作显式 `export MEMCTL_ROLE=human`
+- [x] Claude 会话角色覆盖封堵：`core.resolve_role` 只允许 agent，human/curator 一律拒绝
+- [x] `archive` 双层角色校验：CLI/write 仅 curator/human，agent 得到 `role_denied`
+- [x] `.claude/settings.json` deny 补 `deps.json`、`flags.json`、`tombstones.log`、`journal.log`
+- [x] `curator-run.sh` 增加 `git status --porcelain` 预检，脏工作区非零退出
+- [x] `.DS_Store` 已 `git rm --cached`（本地文件保留，删除已暂存，待提交）
+- [x] 停掉 8766 原版预览；8766 现运行新版看板，8765 仍是旧进程（需人工停）
+- [x] 共享库 `shared.db`：`entry_head` / `lease` / `idem` / `write_log`，跨 worktree 测试 10 项
+- [x] `remove` / `archive` 清理 `entry_head` / `lease` 并写 `write_log`；看板与 context 改读共享库
 - [x] curator 按六个区域生成路径清单，`git commit -- <路径>` 限定提交
 - [x] post-commit 写 `.mem/events.log`（正常提交与撤销各一行，已加入 `.gitignore`）
 - [x] `write.write_entry` 接入过期拦截（`rules.expiry_violation`）

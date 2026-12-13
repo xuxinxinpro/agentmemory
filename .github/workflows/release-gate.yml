@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -22,6 +24,22 @@ jobs:
 
       - name: 安装 memctl
         run: python -m pip install -e .
+
+      - name: PR 范围内逐个提交跑窗口守卫
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags origin "${{ github.base_ref }}"
+          base="origin/${{ github.base_ref }}"
+          for sha in $(git rev-list --reverse "$base"..HEAD); do
+            email="$(git show -s --format=%ae "$sha")"
+            case "$email" in
+              agent-*@local) role=agent ;;
+              curator@local) role=curator ;;
+              *) role=human ;;
+            esac
+            echo "guard $sha ($email, $role)"
+            MEMCTL_ROLE="$role" python -m memctl hook guard --rev "$sha"
+          done
 
       - name: 重建索引
         run: python -m memctl reindex

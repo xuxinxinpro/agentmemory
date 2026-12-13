@@ -7,7 +7,11 @@
       "Edit(./AGENT_MEMORY.md)",
       "Edit(./.claude/**)",
       "Edit(./hooks/**)",
-      "Edit(./.mem/config.json)"
+      "Edit(./.mem/config.json)",
+      "Edit(./.mem/deps.json)",
+      "Edit(./.mem/flags.json)",
+      "Edit(./.mem/tombstones.log)",
+      "Edit(./.mem/journal.log)"
     ]
   },
   "hooks": {

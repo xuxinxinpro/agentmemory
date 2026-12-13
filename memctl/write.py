@@ -8,6 +8,7 @@ from . import rules
 from .core import (MemError, atomic_write, connect, dump_doc, git, iter_files, parse_doc,
                    sha, today, to_int, ulid)
 from .rules import check, check_path
+from .shared import adopt, connect_shared, drop_head, log_event, record
 
 
 def _lease_seconds(cfg):
@@ -24,21 +25,12 @@ def prepare_text(rel, text, cfg, default_id=None):
     return dump_doc(fm, body)
 
 
-def _row(con, rel):
-    return con.execute("SELECT * FROM mem_entry WHERE path=?", (rel,)).fetchone()
-
-
-def _blocked(row, actor, now):
-    return bool(row and row["lease_owner"] and row["lease_owner"] != actor
-                and (row["lease_until"] or 0) > now)
-
-
-def _lease_conflict(rel, row):
-    return {"decision": "conflict", "code": "lease_held", "path": rel, "holder": row["lease_owner"],
+def _lease_conflict(rel, holder):
+    return {"decision": "conflict", "code": "lease_held", "path": rel, "holder": holder,
             "message": "该记忆正被其他 agent 租用：稍后重试，或新建条目"}
 
 
-def _upsert(con, rel, fm, text, version, clear_lease=True):
+def _upsert(con, rel, fm, text, version):
     con.execute("DELETE FROM mem_entry WHERE id=? AND path<>?", (fm.get("id", ""), rel))
     con.execute(
         "INSERT INTO mem_entry(id,path,scope,kind,topic_key,body_sha,bytes,verified_at,ttl_days,version) "
@@ -48,8 +40,6 @@ def _upsert(con, rel, fm, text, version, clear_lease=True):
         (fm.get("id", ""), rel, fm.get("scope", ""), fm.get("kind", ""), fm.get("key"), sha(text),
          len(text.encode("utf-8")), fm.get("verified_at", ""), to_int(fm.get("ttl_days")) or 0, version),
     )
-    if clear_lease:
-        con.execute("UPDATE mem_entry SET lease_owner=NULL, lease_until=NULL WHERE path=?", (rel,))
 
 
 def sync_one(con, root, rel):
@@ -60,17 +50,37 @@ def sync_one(con, root, rel):
     fm, _ = parse_doc(text)
     if not fm.get("id"):
         return None
-    _upsert(con, rel, fm, text, to_int(fm.get("version")) or 1, clear_lease=False)
+    _upsert(con, rel, fm, text, to_int(fm.get("version")) or 1)
     return fm
 
 
-def write_entry(root, cfg, rel, text, *, actor, role, expected_version=None, idem_key=None):
-    con = connect(root, cfg)
-    if idem_key:
-        row = con.execute("SELECT result_json FROM idem_log WHERE idem_key=?", (idem_key,)).fetchone()
-        if row:
-            return {**json.loads(row["result_json"]), "idempotent_replay": True}
+def _stale(rel, head, code):
+    msg = {
+        "version_required": "已有条目更新必须带 --expected-version；先读 current_text 再写",
+        "version_conflict": "版本已变化：以 current_text 为最新内容，重新决策后用 current_version 再写",
+    }[code]
+    return {"decision": "conflict", "code": code, "path": rel,
+            "current_version": head["version"] if head else 0,
+            "current_text": head["text"] if head else None,
+            "message": msg}
 
+
+def _restore(path, old):
+    if old is None:
+        path.unlink(missing_ok=True)
+    else:
+        atomic_write(path, old)
+
+
+def _index(root, cfg, rel):
+    idx = connect(root, cfg)
+    try:
+        sync_one(idx, root, rel)
+    finally:
+        idx.close()
+
+
+def write_entry(root, cfg, rel, text, *, actor, role, expected_version=None, idem_key=None):
     is_mem = rel.split("/")[0] == cfg["roots"]["memory"]
     prior = None
     if is_mem and (root / rel).exists():
@@ -79,83 +89,146 @@ def write_entry(root, cfg, rel, text, *, actor, role, expected_version=None, ide
 
     violations = check(rel, text, cfg, role)
     if violations:
+        log_event(root, actor, rel, "reject", violations[0]["rule"])
         return {"decision": "reject", "path": rel, "violations": violations}
 
-    if not is_mem:  # knowledge / skills：落盘后经 git 合入（不做租约，并发靠 PR）
+    if not is_mem:
         atomic_write(root / rel, text)
-        return {"decision": "accept", "path": rel, "note": "非记忆区：已落盘，请经 git 提交"}
+        return {"decision": "accept", "path": rel,
+                "note": "非记忆区：已落盘，请经 git 提交"}
 
-    con.execute("BEGIN IMMEDIATE")
+    return _write_memory(root, cfg, rel, text, actor=actor,
+                         expected_version=expected_version, idem_key=idem_key)
+
+
+def _write_memory(root, cfg, rel, text, *, actor, expected_version, idem_key):
+    path = root / rel
+    con = connect_shared(root)
+    now = time.time()
+    st = {"old": None, "wrote": False, "committed": False}
+
+    def finish(res, decision, code=None, version=None):
+        # 所有出口都经过这里：记日志并提交，事务不会悬空
+        con.execute("INSERT INTO write_log(at,actor,path,decision,code,version) VALUES(?,?,?,?,?,?)",
+                    (now, actor, rel, decision, code, version))
+        con.execute("COMMIT")
+        st["committed"] = True
+        return res
+
     try:
-        row = _row(con, rel)
-        if row is None and (root / rel).exists():
-            sync_one(con, root, rel)
-            row = _row(con, rel)
-        if _blocked(row, actor, time.time()):
-            con.execute("ROLLBACK")
-            return _lease_conflict(rel, row)
-        current = row["version"] if row else 0
+        con.execute("BEGIN IMMEDIATE")
+        st["old"] = path.read_text(encoding="utf-8") if path.exists() else None
+        # 幂等检查必须在锁内
+        if idem_key:
+            hit = con.execute("SELECT result_json FROM idem WHERE idem_key=?", (idem_key,)).fetchone()
+            if hit:
+                return finish({**json.loads(hit["result_json"]), "idempotent_replay": True},
+                              "replay")
+        head = con.execute("SELECT * FROM entry_head WHERE path=?", (rel,)).fetchone()
+        if head is None and st["old"] is not None:
+            try:
+                head = adopt(con, rel, st["old"])
+            except MemError as e:
+                if e.code == "id_taken":
+                    return finish({"decision": "conflict", "code": "id_taken", "path": rel,
+                                   "current_version": 0, "message": e.message},
+                                  "conflict", "id_taken", 0)
+                if e.code == "no_id":
+                    return finish({"decision": "reject", "path": rel, "violations": [{
+                        "rule": "R8", "message": e.message,
+                        "route": dict(rules.ROUTES["R8"]),
+                    }]}, "reject", "no_id", 0)
+                raise
+        lease = con.execute("SELECT holder, until FROM lease WHERE path=?", (rel,)).fetchone()
+        if lease and lease["holder"] != actor and lease["until"] > now:
+            return finish(_lease_conflict(rel, lease["holder"]), "conflict", "lease_held")
+        current = head["version"] if head else 0
+        if head is not None and expected_version is None:
+            return finish(_stale(rel, head, "version_required"),
+                          "conflict", "version_required", current)
         if expected_version is not None and int(expected_version) != current:
-            con.execute("ROLLBACK")
-            return {"decision": "conflict", "code": "version_conflict", "path": rel,
-                    "current_version": current,
-                    "message": "版本已变化：请先读取最新内容，再基于它重新决策"}
+            return finish(_stale(rel, head, "version_conflict"),
+                          "conflict", "version_conflict", current)
         fm, body = parse_doc(text)
+        dup = con.execute("SELECT path FROM entry_head WHERE id=? AND path<>?",
+                          (fm.get("id", ""), rel)).fetchone()
+        if dup:
+            return finish({"decision": "conflict", "code": "id_taken", "path": rel,
+                           "holder_path": dup["path"],
+                           "message": "该 id 已被其他路径占用：生成新 id，不要复制已有条目"},
+                          "conflict", "id_taken", current)
         if rules.expiry_violation(fm):
-            return {"decision": "reject", "path": rel, "violations": [{
+            return finish({"decision": "reject", "path": rel, "violations": [{
                 "rule": "R6",
                 "message": "verified_at 已超过 ttl_days：过期记忆不允许写入或修改",
                 "route": dict(rules.ROUTES["R6"]),
-            }]}
+            }]}, "reject", "R6", current)
         new_version = current + 1
         fm["version"] = str(new_version)
         final = dump_doc(fm, body)
-        atomic_write(root / rel, final)
-        _upsert(con, rel, fm, final, new_version)
-        con.execute("COMMIT")
+        atomic_write(path, final)
+        st["wrote"] = True
+        con.execute(
+            "INSERT INTO entry_head(path,id,version,body_sha,text,updated_by,updated_at) "
+            "VALUES(?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET id=excluded.id, "
+            "version=excluded.version, body_sha=excluded.body_sha, text=excluded.text, "
+            "updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+            (rel, fm["id"], new_version, sha(final), final, actor, now))
+        con.execute("DELETE FROM lease WHERE path=?", (rel,))
+        res = {"decision": "accept", "path": rel, "id": fm["id"],
+               "version": new_version, "sha": sha(final)[:12]}
+        if idem_key:
+            con.execute("INSERT OR REPLACE INTO idem(idem_key,result_json,created_at) VALUES(?,?,?)",
+                        (idem_key, json.dumps(res, ensure_ascii=False), now))
+        res = finish(res, "accept", None, new_version)
     except BaseException:
         if con.in_transaction:
             con.execute("ROLLBACK")
+        if st["wrote"] and not st["committed"]:
+            _restore(path, st["old"])
         raise
-
-    res = {"decision": "accept", "path": rel, "id": fm["id"], "version": new_version, "sha": sha(final)[:12]}
-    if idem_key:
-        con.execute("INSERT OR REPLACE INTO idem_log VALUES(?,?,?)",
-                    (idem_key, json.dumps(res, ensure_ascii=False), today()))
+    finally:
+        con.close()
+    _index(root, cfg, rel)     # 索引失败可重建，不影响已提交的结果
     return res
 
 
 def checkout(root, cfg, rel, *, actor, seconds=None):
     """编辑前租约：长流程修改记忆前先占用，防止并行覆盖。"""
     seconds = seconds or _lease_seconds(cfg)
-    con = connect(root, cfg)
-    con.execute("BEGIN IMMEDIATE")
+    con = connect_shared(root)
     try:
-        row = _row(con, rel)
-        if row is None and (root / rel).exists():
-            sync_one(con, root, rel)
-            row = _row(con, rel)
+        con.execute("BEGIN IMMEDIATE")
+        head = con.execute("SELECT version FROM entry_head WHERE path=?", (rel,)).fetchone()
+        if head is None and (root / rel).exists():
+            head = adopt(con, rel, (root / rel).read_text(encoding="utf-8"))
         now = time.time()
-        if _blocked(row, actor, now):
-            con.execute("ROLLBACK")
-            return _lease_conflict(rel, row)
+        lease = con.execute("SELECT holder, until FROM lease WHERE path=?", (rel,)).fetchone()
+        if lease and lease["holder"] != actor and lease["until"] > now:
+            con.execute("COMMIT")
+            return _lease_conflict(rel, lease["holder"])
         until = now + seconds
-        if row:
-            con.execute("UPDATE mem_entry SET lease_owner=?, lease_until=? WHERE path=?", (actor, until, rel))
+        if head:
+            con.execute("INSERT OR REPLACE INTO lease(path,holder,until) VALUES(?,?,?)",
+                        (rel, actor, until))
         con.execute("COMMIT")
     except BaseException:
         if con.in_transaction:
             con.execute("ROLLBACK")
         raise
+    finally:
+        con.close()
     return {"decision": "lease", "path": rel, "holder": actor,
-            "version": row["version"] if row else 0,
-            "lease_until": int(until) if row else None}
+            "version": head["version"] if head else 0,
+            "lease_until": int(until) if head else None}
 
 
 def release(root, cfg, rel, *, actor):
-    con = connect(root, cfg)
-    con.execute("UPDATE mem_entry SET lease_owner=NULL, lease_until=NULL WHERE path=? AND lease_owner=?",
-                (rel, actor))
+    con = connect_shared(root)
+    try:
+        con.execute("DELETE FROM lease WHERE path=? AND holder=?", (rel, actor))
+    finally:
+        con.close()
     return {"decision": "released", "path": rel}
 
 
@@ -185,24 +258,71 @@ def remove_entry(root, cfg, rel, *, actor, role, reason):
     if not p.exists():
         raise MemError("not_found", f"{rel} 不存在")
     text = p.read_text(encoding="utf-8")
+
+    con = connect_shared(root)
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        old_version = drop_head(con, rel)
+        record(con, actor, rel, "deleted", "remove", old_version)
+        con.execute("COMMIT")
+    except BaseException:
+        if con.in_transaction:
+            con.execute("ROLLBACK")
+        raise
+    finally:
+        con.close()
+
     _tombstone(root, rel, text, actor, role, reason)
     p.unlink()
-    connect(root, cfg).execute("DELETE FROM mem_entry WHERE path=?", (rel,))
+
+    idx = connect(root, cfg)
+    try:
+        idx.execute("DELETE FROM mem_entry WHERE path=?", (rel,))
+    finally:
+        idx.close()
+
     return {"decision": "deleted", "path": rel, "sha": sha(text)[:12]}
 
 
-def archive_entry(root, cfg, rel, *, reason):
+def archive_entry(root, cfg, rel, *, reason, role="curator", actor=None):
     """Curator 专用：记忆移入 archive/（排除出默认检索）。"""
+    if role not in ("curator", "human"):
+        raise MemError(
+            "role_denied",
+            "archive 仅 curator 或 human 可执行；agent 请举旗，由 curator 归档。",
+            route={"correct_home": "curator 巡检 / 人工终端", "action": "archive",
+                   "retry_hint": "export MEMCTL_ROLE=human 后重试，或交给 curator"},
+        )
     src = root / rel
     dst = root / cfg["roots"]["archive"] / rel
     text = src.read_text(encoding="utf-8")
     fm, body = parse_doc(text)
     fm["archived_at"] = today()
     text = dump_doc(fm, body)
+
+    con = connect_shared(root)
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        old_version = drop_head(con, rel)
+        record(con, actor or role, rel, "archived", "archive", old_version)
+        con.execute("COMMIT")
+    except BaseException:
+        if con.in_transaction:
+            con.execute("ROLLBACK")
+        raise
+    finally:
+        con.close()
+
     atomic_write(dst, text)
     src.unlink()
-    connect(root, cfg).execute("DELETE FROM mem_entry WHERE path=?", (rel,))
-    _tombstone(root, rel, text, "curator", "curator", f"archived:{reason}")
+
+    idx = connect(root, cfg)
+    try:
+        idx.execute("DELETE FROM mem_entry WHERE path=?", (rel,))
+    finally:
+        idx.close()
+
+    _tombstone(root, rel, text, actor or role, role, f"archived:{reason}")
     return {"decision": "archived", "from": rel, "to": dst.relative_to(root).as_posix()}
 
 

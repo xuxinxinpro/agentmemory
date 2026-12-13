@@ -17,7 +17,7 @@ DECISION_CODE = {"accept": 0, "deleted": 0, "archived": 0, "lease": 0,
 
 
 def _role():
-    return os.environ.get("MEMCTL_ROLE", "agent")
+    return core.resolve_role()
 
 
 def _actor(a):
@@ -30,6 +30,8 @@ def _out(obj):
 
 def _show(x):
     _out(x if x is not None else {"ok": True})
+    if isinstance(x, dict) and x.get("decision") == "conflict":
+        return 3
     return 0
 
 
@@ -60,9 +62,10 @@ def build_parser():
     rm.add_argument("--reason", required=True)
     rm.add_argument("--actor")
 
-    ar = sub.add_parser("archive", help="归档记忆条目到 archive/（仅 curator）")
+    ar = sub.add_parser("archive", help="归档记忆条目到 archive/（仅 curator / human）")
     ar.add_argument("path")
     ar.add_argument("--reason", required=True)
+    ar.add_argument("--actor")
 
     sub.add_parser("reindex", help="从文件重建 SQLite 索引")
     sub.add_parser("idem-key", help="生成客户端幂等键（随机 128 位）")
@@ -135,8 +138,6 @@ def _knowledge_annotate(a, root, cfg):
 
 
 def _dispatch(a, root, cfg):
-    role = _role()
-
     if a.cmd == "hook":
         if a.mode == "guard":
             return hook.guard(root, cfg, rev=a.rev)
@@ -153,6 +154,8 @@ def _dispatch(a, root, cfg):
         marked = hook.post_commit(root, cfg)
         print(f"[memctl] 依赖变更标记 {len(marked)} 个章节待复核", file=sys.stderr)
         return 0
+
+    role = _role()
 
     if a.cmd == "write":
         draft = Path(a.file).read_text(encoding="utf-8")
@@ -174,7 +177,8 @@ def _dispatch(a, root, cfg):
         return _show(write.remove_entry(root, cfg, a.path, actor=_actor(a), role=role,
                                         reason=a.reason))
     if a.cmd == "archive":
-        return _show(write.archive_entry(root, cfg, a.path, reason=a.reason))
+        return _show(write.archive_entry(root, cfg, a.path, reason=a.reason,
+                                         role=role, actor=_actor(a)))
     if a.cmd == "reindex":
         return _show(write.reindex(root, cfg))
 

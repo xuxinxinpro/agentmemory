@@ -4,6 +4,8 @@
 元组：(规则号, 应否命中, 角色, 相对路径, 文本)
 """
 
+from .core import today
+
 RULES = ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8")
 LONG = "这是一段有实质内容的说明文字，用来证明正文长度足够。" * 4  # 约 100 字，≥ 80
 
@@ -13,7 +15,7 @@ def doc(body="结论：提交信息用中文，格式固定。", **over):
         "id": "01J5Z3K9X2M7Q8R4T6V1W0Y3ZA",
         "scope": "global",
         "kind": "preference",
-        "verified_at": "2026-01-10",
+        "verified_at": today(),
         "ttl_days": 180,
         "version": 1,
         "owner_lease": "",

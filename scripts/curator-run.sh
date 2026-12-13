@@ -7,7 +7,15 @@
 #   0 9 * * * cd /path/to/repo && sh scripts/curator-run.sh >> .mem/curator.log 2>&1
 set -eu
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+COMMON_DIR="$(git -C "$SCRIPT_ROOT" rev-parse --git-common-dir)"
+MAIN_ROOT="${MEMCTL_MAIN_ROOT:-$(cd "$(dirname "$COMMON_DIR")" && pwd)}"
+CURATOR_ROOT="${MEMCTL_CURATOR_ROOT:-$HOME/agentmemory-agents/curator}"
+if [ -e "$CURATOR_ROOT/.git" ]; then
+  ROOT="$CURATOR_ROOT"
+else
+  ROOT="$MAIN_ROOT"
+fi
 cd "$ROOT"
 
 PY="$ROOT/.venv/bin/python"
@@ -17,7 +25,26 @@ TODAY="$(date +%F)"
 
 echo "== curator 巡检 $TODAY =="
 
-if git remote | grep -q .; then
+if [ "$ROOT" != "$MAIN_ROOT" ]; then
+  echo "-- 切换到 curator/daily 并 rebase main"
+  git fetch origin main -q || echo "[warn] 无法 fetch origin main，按本地 main 继续"
+  git checkout -q curator/daily 2>/dev/null || git checkout -q -b curator/daily main
+  BASE="origin/main"
+  git rev-parse --verify -q "$BASE" >/dev/null || BASE="main"
+  if ! git rebase -q "$BASE" 2>/dev/null; then
+    echo "[error] curator/daily rebase $BASE 失败，巡检中止" >&2
+    exit 1
+  fi
+fi
+
+DIRTY="$(git status --porcelain -- memory knowledge skills archive .mem reports AGENT_MEMORY.md)"
+if [ -n "$DIRTY" ]; then
+  echo "[error] 巡检负责区域有未提交改动，巡检中止。先提交或清理后再跑：" >&2
+  printf '%s\n' "$DIRTY" >&2
+  exit 1
+fi
+
+if [ "$ROOT" = "$MAIN_ROOT" ] && git remote | grep -q .; then
   git pull --ff-only -q || echo "[warn] 无法快进拉取，按本地状态巡检"
 fi
 
@@ -41,7 +68,22 @@ else
   # 只提交本次巡检涉及的区域，未暂存/暂存了别的路径都不带走
   if xargs -0 git commit -q -m "chore(curator): 每日巡检 $TODAY" -- < "$LIST"; then
     echo "已提交巡检结果"
-    if [ "${CURATOR_PUSH:-0}" = "1" ]; then
+    if [ "$ROOT" != "$MAIN_ROOT" ] && [ "${CURATOR_PUSH:-1}" = "1" ] && git remote | grep -q .; then
+      if git push -q -u origin curator/daily; then
+        echo "已推送 curator/daily"
+        if command -v gh >/dev/null 2>&1; then
+          gh pr create --base main --head curator/daily \
+            --title "chore(curator): 每日巡检 $TODAY" \
+            --body "curator 自动巡检产物；gate 通过后自动合并。" >/dev/null 2>&1 || true
+          gh pr merge --auto --squash curator/daily >/dev/null 2>&1 \
+            || echo "[warn] gh auto-merge 未开启或失败，请检查 Allow auto-merge"
+        else
+          echo "[warn] 未安装 gh：分支已推送，请手开 PR；auto-merge 未执行"
+        fi
+      else
+        echo "[warn] push curator/daily 失败"
+      fi
+    elif [ "${CURATOR_PUSH:-0}" = "1" ]; then
       git push -q || echo "[warn] push 失败"
     fi
   else
@@ -50,5 +92,5 @@ else
   fi
 fi
 
-echo "日报：reports/$TODAY.md（退出码 $RC；0 = 全部 PASS）"
+echo "日报：reports/$TODAY.md（退出码 ${RC}；0 = 全部 PASS）"
 exit "$RC"

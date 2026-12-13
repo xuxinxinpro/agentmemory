@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import core, knowledge
+from .shared import connect_shared_ro
 
 REFRESH = 30
 TAIL = 40
@@ -70,15 +71,15 @@ def _db(root, cfg):
 
 
 def _leases(root, cfg):
-    con = _db(root, cfg)
+    con = connect_shared_ro(root)
+    if con is None:
+        return []
     try:
         now = time.time()
         rows = con.execute(
-            "SELECT path, lease_owner, lease_until FROM mem_entry "
-            "WHERE lease_owner IS NOT NULL AND lease_owner <> ''").fetchall()
-        return [{"path": r["path"], "owner": r["lease_owner"],
-                 "expires_in": round((r["lease_until"] or 0) - now)}
-                for r in rows if (r["lease_until"] or 0) > now]
+            "SELECT path, holder, until FROM lease WHERE until > ?", (now,)).fetchall()
+        return [{"path": r["path"], "owner": r["holder"],
+                 "expires_in": round(r["until"] - now)} for r in rows]
     finally:
         con.close()
 
@@ -203,12 +204,24 @@ def _role_warnings(root):
 
 
 def _events(root):
-    rows = []
-    for l in _tail(Path(root) / ".mem" / "events.log"):
-        p = l.split("\t")
-        if len(p) >= 5:
-            rows.append(p[:5])
-    return rows
+    con = connect_shared_ro(root)
+    if con is None:
+        return []
+    try:
+        rows = con.execute(
+            "SELECT at, actor, path, decision, code, version FROM write_log "
+            "ORDER BY seq DESC LIMIT ?", (TAIL,)).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        con.close()
+
+    out = []
+    for r in reversed(rows):
+        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["at"]))
+        detail = r["code"] or (f"v{r['version']}" if r["version"] is not None else "")
+        out.append([when, r["actor"], r["path"], r["decision"], detail])
+    return out
 
 
 def _todo(root):
@@ -508,9 +521,9 @@ def render(d):
   </section>
 
   <section class="panel" id="events">
-    <h2>agent 动作 <span class="count">.mem/events.log</span></h2>
-    {_table(['时间', '提交', '角色', '标识', '说明'], d['events'],
-            '暂无记录；提交或撤销后由 post-commit 写入')}
+    <h2>agent 动作 <span class="count">shared.write_log</span></h2>
+    {_table(['时间', '操作者', '文件', '决定', '代码/版本'], d['events'],
+            '暂无写入记录；由 write/remove/archive 产生')}
   </section>
 
   <section class="panel" id="todo">

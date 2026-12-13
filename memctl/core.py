@@ -74,6 +74,21 @@ class MemError(Exception):
         self.code, self.message, self.route, self.exit_code = code, message, route, exit_code
 
 
+CLAUDE_MARKERS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")
+
+
+def resolve_role(default="agent"):
+    """解析角色；Claude 会话内只允许 agent，防止 settings.local 覆盖成 human/curator。"""
+    role = os.environ.get("MEMCTL_ROLE", default)
+    if role != "agent" and any(os.environ.get(k) for k in CLAUDE_MARKERS):
+        raise MemError(
+            "role_denied",
+            f"Claude 会话内不能使用 {role} 角色：只允许 agent。"
+            "人工操作请在独立终端 export MEMCTL_ROLE=human 后执行。",
+        )
+    return role
+
+
 def find_root(start=None) -> Path:
     env = os.environ.get("MEMCTL_ROOT")
     if env:
@@ -165,8 +180,8 @@ def connect(root: Path, cfg: dict) -> sqlite3.Connection:
     db.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(str(db), timeout=10, isolation_level=None)
     con.row_factory = sqlite3.Row
-    con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA busy_timeout=10000")
+    con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
     return con
 

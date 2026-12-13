@@ -3,10 +3,12 @@
 状态（分支、改动、看板、租约、举旗）全部从代码库与看板现算，不存进记忆。
 """
 import os
+import sqlite3
 import subprocess
 import time
 
 from . import core, knowledge, search
+from .shared import connect_shared_ro
 
 
 def _git(root, *args):
@@ -40,12 +42,20 @@ def build(root, cfg, *, task=None, k=5):
 
     con = core.connect(root, cfg)
     try:
-        leases = con.execute(
-            "SELECT path, lease_owner FROM mem_entry WHERE lease_until > ?",
-            (time.time(),)).fetchall()
         stale = knowledge.current_stale(root, cfg, con)
     finally:
         con.close()
+
+    shared = connect_shared_ro(root)
+    try:
+        leases = ([(r["path"], r["holder"]) for r in shared.execute(
+            "SELECT path, holder FROM lease WHERE until > ?",
+            (time.time(),)).fetchall()] if shared else [])
+    except sqlite3.OperationalError:
+        leases = []
+    finally:
+        if shared:
+            shared.close()
     out += ["", "## 写入租约（进行中）",
             *([f"- {p}：{o}" for p, o in leases] or ["（无）"])]
     out += ["", f"## 待复核章节：{len(stale)} 个"]

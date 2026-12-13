@@ -5,14 +5,13 @@
 - post-commit：标记依赖变更的章节为待复核，并重建索引。
 
 角色（环境变量 MEMCTL_ROLE）：
-  agent   干活的 AI。Claude 会话默认值，由 .claude/settings.json 的 env 固定。钩子未设置时按 agent 处理。
+  agent   干活的 AI。Claude 会话默认值，由 .claude/settings.json 的 env 固定。
   curator 巡检进程，由 scripts/curator-run.sh 设置。
-  human   人在终端直接使用。CLI 未设置时按 human 处理。
+  human   人在独立终端直接使用。Claude 会话内会被拒绝，防止 settings.local 覆盖。
 
 边界说明：干活 AI 可以改业务代码；Curator 不改业务代码；全局文档 AGENT_MEMORY.md 只有人能改。
 """
 import json
-import os
 import re
 import subprocess
 import sys
@@ -132,7 +131,7 @@ def _pretool_bash(payload, root, cfg):
     return 0, ""
 
 
-def _file_tool_block(payload, root, cfg):
+def _file_tool_block(payload, root, cfg, role):
     ti = payload.get("tool_input") or {}
     raw = ti.get("file_path") or ti.get("notebook_path") or ""
     if not raw:
@@ -141,7 +140,6 @@ def _file_tool_block(payload, root, cfg):
     if rel is None:                       # 项目外：放行
         return None
     rel = rel.replace("\\", "/")
-    role = os.environ.get("MEMCTL_ROLE", "agent")
     tool = payload.get("tool_name", "")
     if role != "human" and (rel.startswith(CONTROL_PREFIXES) or rel in CONTROL_EXACT):
         return _deny(rel,
@@ -165,8 +163,12 @@ def _file_tool_block(payload, root, cfg):
 
 
 def pretool(payload, root, cfg):
+    try:
+        role = core.resolve_role()
+    except core.MemError as e:
+        return 2, f"[memctl] {e.message}"
     if payload.get("tool_name", "") in FILE_TOOLS:
-        msg = _file_tool_block(payload, root, cfg)
+        msg = _file_tool_block(payload, root, cfg, role)
         return (2, msg) if msg else (0, "")
     return _pretool_bash(payload, root, cfg)
 
@@ -220,7 +222,11 @@ def _baseline_tamper(root, rev, role):
 def guard(root, cfg, rev=None):
     """rev=None：检查暂存区（pre-commit）；rev=HEAD：检查已提交的改动（post-commit 兜底）。返回 0 或 1。"""
     root = Path(root)
-    role = os.environ.get("MEMCTL_ROLE", "agent")
+    try:
+        role = core.resolve_role()
+    except core.MemError as e:
+        print(f"[memctl] {e.message}", file=sys.stderr)
+        return 1
     problems = []
 
     def deny(path, msg, hint=""):

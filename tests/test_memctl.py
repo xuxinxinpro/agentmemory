@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from memctl import audit, cli, core, fixtures, hook, knowledge, rules, search, write  # noqa: E402
+from memctl.shared import connect_shared  # noqa: E402
 
 
 class RuleMatrixTests(unittest.TestCase):
@@ -194,6 +195,86 @@ class WriteTests(unittest.TestCase):
         self._write("memory/cas.md", text)
         r = self._write("memory/cas.md", text, expected_version=99)
         self.assertEqual(r["decision"], "conflict", r)
+
+    def test_archive_rejects_agent(self):
+        text = fixtures.doc(body=fixtures.LONG, verified_at=core.today())
+        self._write("memory/arch.md", text)
+        with self.assertRaises(core.MemError) as cm:
+            write.archive_entry(self.tmp, self.cfg, "memory/arch.md",
+                                reason="test", role="agent", actor="a")
+        self.assertEqual(cm.exception.code, "role_denied")
+        self.assertTrue((self.tmp / "memory" / "arch.md").exists())
+
+    def test_archive_allows_curator(self):
+        text = fixtures.doc(body=fixtures.LONG, verified_at=core.today())
+        self._write("memory/arch.md", text)
+        r = write.archive_entry(self.tmp, self.cfg, "memory/arch.md",
+                                reason="test", role="curator", actor="curator")
+        self.assertEqual(r["decision"], "archived", r)
+        self.assertFalse((self.tmp / "memory" / "arch.md").exists())
+        self.assertTrue((self.tmp / "archive" / "memory" / "arch.md").exists())
+        con = connect_shared(self.tmp)
+        try:
+            self.assertIsNone(con.execute(
+                "SELECT 1 FROM entry_head WHERE path=?", ("memory/arch.md",)).fetchone())
+            self.assertIsNone(con.execute(
+                "SELECT 1 FROM lease WHERE path=?", ("memory/arch.md",)).fetchone())
+            self.assertTrue(con.execute(
+                "SELECT 1 FROM write_log WHERE path=? AND decision='archived'",
+                ("memory/arch.md",)).fetchone())
+        finally:
+            con.close()
+
+    def test_remove_clears_shared_head(self):
+        text = fixtures.doc(body=fixtures.LONG, verified_at=core.today())
+        self._write("memory/rm.md", text)
+        write.remove_entry(self.tmp, self.cfg, "memory/rm.md",
+                           actor="test", role="agent", reason="test")
+        con = connect_shared(self.tmp)
+        try:
+            self.assertIsNone(con.execute(
+                "SELECT 1 FROM entry_head WHERE path=?", ("memory/rm.md",)).fetchone())
+            self.assertIsNone(con.execute(
+                "SELECT 1 FROM lease WHERE path=?", ("memory/rm.md",)).fetchone())
+            self.assertTrue(con.execute(
+                "SELECT 1 FROM write_log WHERE path=? AND decision='deleted'",
+                ("memory/rm.md",)).fetchone())
+        finally:
+            con.close()
+        r = self._write("memory/rm.md", text)
+        self.assertEqual(r["decision"], "accept")
+        self.assertEqual(r["version"], 1)
+
+    def test_checkout_conflict_exit_code_is_3(self):
+        text = fixtures.doc(body=fixtures.LONG, verified_at=core.today())
+        self._write("memory/lease.md", text)
+        write.checkout(self.tmp, self.cfg, "memory/lease.md", actor="test")
+        with mock.patch.object(core, "find_root", return_value=self.tmp):
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = cli.main(["checkout", "memory/lease.md", "--actor", "other"])
+        self.assertEqual(code, 3)
+
+
+class RoleTests(unittest.TestCase):
+    def test_claude_session_rejects_human_and_curator(self):
+        for role in ("human", "curator"):
+            with mock.patch.dict(os.environ, {"MEMCTL_ROLE": role, "CLAUDECODE": "1"}, clear=True):
+                with self.assertRaises(core.MemError) as cm:
+                    core.resolve_role()
+            self.assertEqual(cm.exception.code, "role_denied")
+
+    def test_terminal_human_allowed_outside_claude(self):
+        with mock.patch.dict(os.environ, {"MEMCTL_ROLE": "human"}, clear=True):
+            self.assertEqual(core.resolve_role(), "human")
+
+    def test_pretool_blocks_human_override_in_claude(self):
+        cfg = core.load_config(ROOT)
+        payload = {"tool_name": "Write",
+                   "tool_input": {"file_path": str(ROOT / "README.md"), "content": "x"}}
+        with mock.patch.dict(os.environ, {"MEMCTL_ROLE": "human", "CLAUDECODE": "1"}, clear=True):
+            code, msg = hook.pretool(payload, ROOT, cfg)
+        self.assertEqual(code, 2)
+        self.assertIn("Claude 会话内不能使用", msg)
 
 
 class CliTests(unittest.TestCase):
