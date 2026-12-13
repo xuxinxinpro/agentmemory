@@ -31,14 +31,8 @@ jobs:
           git fetch --no-tags origin "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
           base="origin/${{ github.base_ref }}"
           for sha in $(git rev-list --reverse "$base"..HEAD); do
-            email="$(git show -s --format=%ae "$sha")"
-            case "$email" in
-              agent-*@local) role=agent ;;
-              curator@local) role=curator ;;
-              *) role=human ;;
-            esac
-            echo "guard $sha ($email, $role)"
-            MEMCTL_ROLE="$role" python -m memctl hook guard --rev "$sha"
+            echo "guard $sha"
+            python -m memctl hook guard --rev "$sha"
           done
 
       - name: 重建索引
