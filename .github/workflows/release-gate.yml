@@ -28,7 +28,7 @@ jobs:
       - name: PR 范围内逐个提交跑窗口守卫
         if: github.event_name == 'pull_request'
         run: |
-          git fetch --no-tags origin "${{ github.base_ref }}"
+          git fetch --no-tags origin "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
           base="origin/${{ github.base_ref }}"
           for sha in $(git rev-list --reverse "$base"..HEAD); do
             email="$(git show -s --format=%ae "$sha")"
