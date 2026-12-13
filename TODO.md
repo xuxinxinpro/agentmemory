@@ -10,6 +10,8 @@
 
 ## 待办
 
+- [ ] GitHub：开启 `Allow auto-merge`；分支保护勾选 `Include administrators`
+- [ ] 09:00 launchd 连续两日成功（2026-12-13 因工作区脏失败；提交后待 12-14、12-15）
 - [ ] 视频后续改进：巡检回看对话记录，发现「读到了却没用对」（待决定）
 
 ## 已完成
@@ -25,9 +27,11 @@
 - [x] `archive` 双层角色校验：CLI/write 仅 curator/human，agent 得到 `role_denied`
 - [x] `.claude/settings.json` deny 补 `deps.json`、`flags.json`、`tombstones.log`、`journal.log`
 - [x] `curator-run.sh` 增加 `git status --porcelain` 预检，脏工作区非零退出
-- [x] `.DS_Store` 已 `git rm --cached`（本地文件保留，删除已暂存，待提交）
+- [x] `.DS_Store` 已 `git rm --cached`（本地文件保留，删除已提交）
 - [x] 停掉 8766 原版预览；8766 现运行新版看板，8765 仍是旧进程（需人工停）
 - [x] 共享库 `shared.db`：`entry_head` / `lease` / `idem` / `write_log`，跨 worktree 测试 10 项
+- [x] 多 Agent worktree 拓扑：main、agent-a、agent-b、curator 已建，独立身份与 .venv
+- [x] `curator-run.sh` 预检改为只看 memory / knowledge / skills / archive / .mem / reports / AGENT_MEMORY.md
 - [x] `remove` / `archive` 清理 `entry_head` / `lease` 并写 `write_log`；看板与 context 改读共享库
 - [x] curator 按六个区域生成路径清单，`git commit -- <路径>` 限定提交
 - [x] post-commit 写 `.mem/events.log`（正常提交与撤销各一行，已加入 `.gitignore`）
