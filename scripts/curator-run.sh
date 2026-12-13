@@ -57,10 +57,18 @@ echo "-- 全量巡检（自动动作 + 日报）"
 "$PY" -m memctl audit full --apply || RC=$?
 
 echo "-- 提交巡检产物"
-ZONES="reports memory knowledge skills archive .mem"
+ZONES=""
+for z in reports memory knowledge skills archive .mem; do
+  if [ -e "$ROOT/$z" ]; then
+    ZONES="$ZONES $z"
+  fi
+done
+[ -n "$ZONES" ] || { echo "[error] 巡检区域都不存在" >&2; exit 1; }
+# shellcheck disable=SC2086
 git add -A -- $ZONES
 LIST="$(mktemp)"
 trap 'rm -f "$LIST"' EXIT
+# shellcheck disable=SC2086
 git diff --cached --name-only -z -- $ZONES > "$LIST"
 if [ ! -s "$LIST" ]; then
   echo "无改动，无需提交"
